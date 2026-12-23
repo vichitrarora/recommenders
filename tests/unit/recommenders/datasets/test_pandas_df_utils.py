@@ -1,6 +1,7 @@
 # Copyright (c) Recommenders contributors.
 # Licensed under the MIT License.
 
+import logging
 import os
 import numpy as np
 import pandas as pd
@@ -194,6 +195,56 @@ def test_libffm_transform_without_copy_overwrites_input():
     assert df_feature["field1"].tolist() == ["1:1:1", "1:2:1"]
 
 
+def test_libffm_transform_uses_the_indices_learned_in_fit():
+    df_train = pd.DataFrame(
+        {
+            "rating": [1, 0, 1, 0],
+            "user": ["alice", "bob", "carol", "alice"],
+            "age": [30, 40, 50, 30],
+            "item": ["i1", "i2", "i3", "i3"],
+        }
+    )
+    # The rows are in another order and some features of the training data are missing
+    df_test = df_train.iloc[[2, 1]].reset_index(drop=True)
+
+    converter = LibffmConverter().fit(df_train)
+    df_train_libffm = converter.transform(df_train)
+    df_test_libffm = converter.transform(df_test)
+
+    assert df_train_libffm.values.tolist() == [
+        [1, "1:1:1", "2:4:30", "3:5:1"],
+        [0, "1:2:1", "2:4:40", "3:6:1"],
+        [1, "1:3:1", "2:4:50", "3:7:1"],
+        [0, "1:1:1", "2:4:30", "3:7:1"],
+    ]
+    pd.testing.assert_frame_equal(
+        df_test_libffm, df_train_libffm.iloc[[2, 1]].reset_index(drop=True)
+    )
+    assert converter.field_count == 3
+    assert converter.feature_count == 7
+
+
+def test_libffm_transform_with_features_not_present_in_fit(caplog):
+    df_train = pd.DataFrame(
+        {"rating": [1, 0], "user": ["alice", "bob"], "item": ["i1", "i2"]}
+    )
+    df_test = pd.DataFrame(
+        {"rating": [1, 0, 1], "user": ["dave", "bob", "erin"], "item": ["i2"] * 3}
+    )
+    converter = LibffmConverter().fit(df_train)
+
+    with caplog.at_level(logging.WARNING):
+        df_test_libffm = converter.transform(df_test)
+
+    # A value of 0 cancels the feature, and the index is still in the range of the model
+    assert df_test_libffm["user"].tolist() == ["1:1:0", "1:2:1", "1:1:0"]
+    assert df_test_libffm["item"].tolist() == ["2:4:1"] * 3
+    assert converter.feature_count == 4
+    assert [record.getMessage() for record in caplog.records] == [
+        "Field user has 2 features that were not present in fit. Their value is set to 0"
+    ]
+
+
 def test_csv_to_libffm():
     df_feature = pd.DataFrame(
         {
@@ -254,6 +305,7 @@ def test_csv_to_libffm():
         assert params == {"field count": 4, "feature count": 10, "file path": filepath}
 
         # Dataset with the same columns should be transformable with a fitted converter.
+        # The indices are the ones learned in fit, and new string features have a value of 0.
         df_feature_new = pd.DataFrame(
             {
                 "rating": [1, 0, 0, 1, 1, 1],
@@ -268,17 +320,18 @@ def test_csv_to_libffm():
         assert df_feature_new_libffm.iloc[0, :].values.tolist() == [
             1,
             "1:1:1",
-            "2:5:3",
-            "3:6:1.0",
-            "4:7:1",
+            "2:4:3",
+            "3:5:1.0",
+            "4:6:1",
         ]
         assert df_feature_new_libffm.iloc[-1, :].values.tolist() == [
             1,
-            "1:4:1",
-            "2:5:8",
-            "3:6:6.0",
-            "4:12:1",
+            "1:1:0",
+            "2:4:8",
+            "3:5:6.0",
+            "4:6:0",
         ]
+        assert converter.get_params() == params
 
 
 def test_has_columns():

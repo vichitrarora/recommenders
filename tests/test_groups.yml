@@ -160,6 +160,8 @@ pr_gate:
     - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_negative_feedback_sampler
     - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_negative_feedback_sampler_does_not_bias_toward_low_item_ids
     - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_filter_by
+    - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_libffm_transform_uses_the_indices_learned_in_fit
+    - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_libffm_transform_with_features_not_present_in_fit
     - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_csv_to_libffm
     - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_has_columns
     - tests/unit/recommenders/datasets/test_pandas_df_utils.py::test_has_same_base_dtype

@@ -112,6 +112,11 @@ class LibffmConverter:
         i.e. `<field_index>:<field_feature_index>:1` or `<field_index>:<field_feature_index>:<field_feature_value>`,
         depending on the data type of the features in the original dataframe.
 
+        The feature indices are learned in `fit` and reused in `transform`, so the datasets that are transformed with
+        the same converter (e.g. train and test) share the same indices. A string feature that was not present in `fit`
+        gets the value 0, i.e. `<field_index>:<field_feature_index>:0`, so it does not contribute to the prediction.
+        To give an index to every feature, fit the converter with all the data.
+
     Args:
         filepath (str): path to save the converted data.
 
@@ -144,12 +149,14 @@ class LibffmConverter:
         self.filepath = filepath
         self.col_rating = None
         self.field_names = None
+        self.field_feature_dict = None
+        self.field_first_index = None
+        self.object_fields = None
         self.field_count = None
         self.feature_count = None
 
     def fit(self, df, col_rating=DEFAULT_RATING_COL):
-        """Fit the dataframe for libffm format.
-        This method does nothing but check the validity of the input columns
+        """Check the validity of the input columns and learn the index of each feature.
 
         Args:
             df (pandas.DataFrame): input Pandas dataframe.
@@ -162,10 +169,7 @@ class LibffmConverter:
         # Check column types.
         types = df.dtypes
         if not all(
-            [
-                x == object or np.issubdtype(x, np.integer) or x == float
-                for x in types
-            ]
+            [x == object or np.issubdtype(x, np.integer) or x == float for x in types]
         ):
             raise TypeError("Input columns should be only object and/or numeric types.")
 
@@ -176,6 +180,25 @@ class LibffmConverter:
 
         self.col_rating = col_rating
         self.field_names = list(df.drop(col_rating, axis=1).columns)
+
+        # Each distinct feature of an object field has its own index, and all the features
+        # of a numerical field share one index
+        idx = 1
+        self.field_feature_dict = {}
+        self.field_first_index = {}
+        self.object_fields = set()
+        for field in self.field_names:
+            self.field_first_index[field] = idx
+            if df[field].dtype == object:
+                self.object_fields.add(field)
+                for feature in df[field].unique():
+                    self.field_feature_dict[(field, feature)] = idx
+                    idx += 1
+            else:
+                idx += 1
+
+        self.field_count = len(self.field_names)
+        self.feature_count = idx - 1
 
         return self
 
@@ -204,33 +227,30 @@ class LibffmConverter:
 
         df_new = df.copy() if copy else df
 
-        # Encode field-feature.
-        idx = 1
-        self.field_feature_dict = {}
-        for field in self.field_names:
-            for feature in df_new[field].values:
-                # Check whether (field, feature) tuple exists in the dict or not.
-                # If not, put them into the key-values of the dict and count the index.
+        def _convert(field, feature, field_index):
+            field_feature_index = self.field_first_index[field]
+            if field in self.object_fields:
                 if (field, feature) not in self.field_feature_dict:
-                    self.field_feature_dict[(field, feature)] = idx
-                    if df_new[field].dtype == object:
-                        idx += 1
-            if df_new[field].dtype != object:
-                idx += 1
-
-        self.field_count = len(self.field_names)
-        self.feature_count = idx - 1
-
-        def _convert(field, feature, field_index, field_feature_index_dict):
-            field_feature_index = field_feature_index_dict[(field, feature)]
-            if isinstance(feature, str):
-                feature = 1
+                    # A value of 0 cancels the feature, whatever its index is
+                    return "{}:{}:0".format(field_index, field_feature_index)
+                field_feature_index = self.field_feature_dict[(field, feature)]
+                if isinstance(feature, str):
+                    feature = 1
             return "{}:{}:{}".format(field_index, field_feature_index, feature)
 
         for col_index, col in enumerate(self.field_names):
-            df_new[col] = df_new[col].apply(
-                lambda x: _convert(col, x, col_index + 1, self.field_feature_dict)
-            )
+            if col in self.object_fields:
+                n_unseen = sum(
+                    (col, feature) not in self.field_feature_dict
+                    for feature in df_new[col].unique()
+                )
+                if n_unseen > 0:
+                    logger.warning(
+                        "Field {} has {} features that were not present in fit. Their value is set to 0".format(
+                            col, n_unseen
+                        )
+                    )
+            df_new[col] = df_new[col].apply(lambda x: _convert(col, x, col_index + 1))
 
         # Move rating column to the first.
         column_names = self.field_names[:]
